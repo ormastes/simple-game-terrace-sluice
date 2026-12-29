@@ -104,4 +104,9 @@ jobs:
 
           sh scripts/native_specs.shs native_specs $(find test -name '*_spec.spl' | sort)
           build src/native_specs/main.spl build/specs
-          timeout 900 ./build/specs
+          # The exit code alone is not proof: the closing line must report every example.
+          timeout 900 ./build/specs > build/specs.out || { cat build/specs.out; echo "::error::the specs failed"; exit 1; }
+          cat build/specs.out
+          n=$(cat test/03_system/*_spec.spl | grep -c "^    it ")
+          grep -Ex "NATIVE SPECS: expected=$n examples=$n checks=[1-9][0-9]* failed=0" build/specs.out || {
+            echo "::error::the specs ended without their closing line"; exit 1; }
