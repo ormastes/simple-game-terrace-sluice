@@ -1,0 +1,14 @@
+package:
+    name: "simple-game-terrace-sluice"
+    version: "0.1.0"
+    description: "Terrace Sluice (working title), an early-development game on the Simple SDK"
+    main: src/main.spl
+    license: Apache-2.0
+
+repository:
+    url: "https://github.com/ormastes/simple-game-terrace-sluice"
+
+scripts:
+    build: "simple build"
+    test: "simple test"
+    start: "simple run src/main.spl"
