@@ -16,7 +16,7 @@ concurrency:
 
 # The pinned SDK. Change the three values together.
 env:
-  SDK_COMMIT: ee79bd524ec8549b148481ba6a65b93c249287e6
+  SDK_COMMIT: bd6a67da4d4bd18b6d0c2cd4c20c9b99dc56237b
   COMPILER: 1.0.0-rc.87
   COMPILER_SHA256: 081498a4f4fd6daa4c945f5c933a6969653ec55eb86abc00de298ba019cb14e9
 
