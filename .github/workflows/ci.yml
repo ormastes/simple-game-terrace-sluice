@@ -28,7 +28,7 @@ jobs:
       matrix:
         part: [game, specs, wrong-spec]
     runs-on: ubuntu-24.04
-    timeout-minutes: 300
+    timeout-minutes: 120
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -79,7 +79,7 @@ jobs:
       - name: Build natively and run
         env:
           SIMPLE_BIN: ${{ steps.sdk.outputs.bin }}
-          BUILD_LIMIT: 10800
+          BUILD_LIMIT: 5400
           PART: ${{ matrix.part }}
           # Fewer modules in memory at once.
           SIMPLE_NATIVE_STAGED_CODEGEN_BATCH: 2

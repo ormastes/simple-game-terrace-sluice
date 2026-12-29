@@ -49,9 +49,14 @@ build natively. CI therefore turns the specs into plain modules with
 `scripts/native_specs.shs` and runs them as native code. It also checks that one
 wrong expectation fails.
 
-The specs pass in the interpreter on Windows. **No native build has passed yet.**
-The first native run is the first CI run. A native build with the development
-compiler on Windows stops at an error inside the SDK library.
+The specs pass in the interpreter on Windows and as native code on Linux in CI.
+One native build takes 40 to 50 minutes and up to 17 GB of memory and swap.
+
+The native build in CI leaves the Vulkan shader tables empty: the released
+compiler needs more than 45 GB for one of them. The game uses the software
+renderer unless it is asked for Vulkan, so **Vulkan has not been built or run
+natively**. A native build with the development compiler on Windows stopped at
+an error inside the SDK library.
 
 ## Limits
 
