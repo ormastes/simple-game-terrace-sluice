@@ -16,13 +16,17 @@ concurrency:
 
 # The pinned SDK. Change the three values together.
 env:
-  SDK_COMMIT: 66b474da21927961bb67471f950a99f45f82a1db
+  SDK_COMMIT: dc23f18767e35046affc5f52deaa7d9d5ec9a076
   COMPILER: 1.0.0-rc.87
   COMPILER_SHA256: 081498a4f4fd6daa4c945f5c933a6969653ec55eb86abc00de298ba019cb14e9
 
 jobs:
   build-and-test:
-    name: Native Build, Specs & Headless Run
+    name: "Native: ${{ matrix.part }}"
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [game, specs, wrong-spec]
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     steps:
@@ -72,10 +76,13 @@ jobs:
 
       # std.spec does not build natively, so scripts/native_specs.shs turns the
       # specs into plain modules first.
-      - name: Build natively, run every spec and the game
+      - name: Build natively and run
         env:
           SIMPLE_BIN: ${{ steps.sdk.outputs.bin }}
-          BUILD_LIMIT: 5400
+          BUILD_LIMIT: 10800
+          PART: ${{ matrix.part }}
+          # Fewer modules in memory at once; the Vulkan tables are the peak.
+          SIMPLE_NATIVE_STAGED_CODEGEN_BATCH: 2
         run: |
           set -eu
           export SIMPLE_HOME="$PWD/_simple_sdk"
@@ -86,7 +93,7 @@ jobs:
           mkdir -p build/wrong
           # The compiler gets its own memory limit: both earlier jobs lost their
           # runner after about 80 minutes and left no log. Swap gives it more room.
-          sudo fallocate -l 12G /swap.build && sudo chmod 600 /swap.build
+          sudo fallocate -l 40G /swap.build && sudo chmod 600 /swap.build
           sudo mkswap -q /swap.build && sudo swapon /swap.build
           free -m; df -h / | tail -n 1
 
@@ -101,7 +108,7 @@ jobs:
             done) 2>/dev/null &
             beat=$!
             sudo -E systemd-run --quiet --scope --unit="$unit" --uid="$(id -u)" --gid="$(id -g)" \
-              -p MemoryMax=13G -p MemorySwapMax=14G \
+              -p MemoryMax=13G -p MemorySwapMax=42G \
               env "PATH=$PATH" "HOME=$HOME" timeout "$BUILD_LIMIT" \
               "$SIMPLE_BIN" compile "$1" --format=native -o "$2" >"$2.log" 2>&1 || rc=$?
             kill "$beat"
@@ -117,35 +124,41 @@ jobs:
             exit 1
           }
 
-          build src/main.spl build/terrace-sluice
-          SIMPLE_GAME_HEADLESS=1 SIMPLE_GAME_MAX_FRAMES=120 timeout 300 ./build/terrace-sluice > build/run.out || { cat build/run.out; exit 1; }
-          cat build/run.out
-          grep -qx 'title=coin_garden_terrace frames=120 finishes=0 restarts=0 quit=false' build/run.out
+          if [ "$PART" = game ]; then
+            build src/main.spl build/terrace-sluice
+            SIMPLE_GAME_HEADLESS=1 SIMPLE_GAME_MAX_FRAMES=120 timeout 300 ./build/terrace-sluice > build/run.out || { cat build/run.out; exit 1; }
+            cat build/run.out
+            grep -qx 'title=coin_garden_terrace frames=120 finishes=0 restarts=0 quit=false' build/run.out
+          fi
 
-          # One wrong expectation in the playthrough must fail and name its line.
-          spec=test/03_system/terrace_sluice_spec.spl
-          sed 's/expect(run.finishes).to_equal(2)/expect(run.finishes).to_equal(3)/' "$spec" > build/wrong/terrace_sluice_spec.spl
-          if cmp -s "$spec" build/wrong/terrace_sluice_spec.spl; then echo "::error::no expectation was changed"; exit 1; fi
-          sh scripts/native_specs.shs wrong_spec build/wrong/terrace_sluice_spec.spl
-          build src/wrong_spec/main.spl build/wrong_spec
-          if timeout 900 ./build/wrong_spec > build/wrong.out; then echo "::error::a wrong expectation passed"; exit 1; fi
-          grep -E '^FAILED build/wrong/terrace_sluice_spec.spl:[0-9]+$' build/wrong.out || { cat build/wrong.out; exit 1; }
-          grep -E '^NATIVE SPECS: .* failed=1$' build/wrong.out || { cat build/wrong.out; exit 1; }
+          if [ "$PART" = wrong-spec ]; then
+            # One wrong expectation in the playthrough must fail and name its line.
+            spec=test/03_system/terrace_sluice_spec.spl
+            sed 's/expect(run.finishes).to_equal(2)/expect(run.finishes).to_equal(3)/' "$spec" > build/wrong/terrace_sluice_spec.spl
+            if cmp -s "$spec" build/wrong/terrace_sluice_spec.spl; then echo "::error::no expectation was changed"; exit 1; fi
+            sh scripts/native_specs.shs wrong_spec build/wrong/terrace_sluice_spec.spl
+            build src/wrong_spec/main.spl build/wrong_spec
+            if timeout 900 ./build/wrong_spec > build/wrong.out; then echo "::error::a wrong expectation passed"; exit 1; fi
+            grep -E '^FAILED build/wrong/terrace_sluice_spec.spl:[0-9]+$' build/wrong.out || { cat build/wrong.out; exit 1; }
+            grep -E '^NATIVE SPECS: .* failed=1$' build/wrong.out || { cat build/wrong.out; exit 1; }
+          fi
 
-          sh scripts/native_specs.shs native_specs $(find test -name '*_spec.spl' | sort)
-          build src/native_specs/main.spl build/specs
-          # The exit code alone is not proof: the closing line must report every example.
-          timeout 900 ./build/specs > build/specs.out || { cat build/specs.out; echo "::error::the specs failed"; exit 1; }
-          cat build/specs.out
-          n=$(cat test/03_system/*_spec.spl | grep -c "^    it ")
-          grep -Ex "NATIVE SPECS: expected=$n examples=$n checks=[1-9][0-9]* failed=0" build/specs.out || {
-            echo "::error::the specs ended without their closing line"; exit 1; }
+          if [ "$PART" = specs ]; then
+            sh scripts/native_specs.shs native_specs $(find test -name '*_spec.spl' | sort)
+            build src/native_specs/main.spl build/specs
+            # The exit code alone is not proof: the closing line must report every example.
+            timeout 900 ./build/specs > build/specs.out || { cat build/specs.out; echo "::error::the specs failed"; exit 1; }
+            cat build/specs.out
+            n=$(cat test/03_system/*_spec.spl | grep -c "^    it ")
+            grep -Ex "NATIVE SPECS: expected=$n examples=$n checks=[1-9][0-9]* failed=0" build/specs.out || {
+              echo "::error::the specs ended without their closing line"; exit 1; }
+          fi
 
       - name: Keep the build logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: build-logs
+          name: build-logs-${{ matrix.part }}
           path: build/*.log
           if-no-files-found: ignore
           retention-days: 7
