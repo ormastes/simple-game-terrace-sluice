@@ -1,0 +1,22 @@
+provenance:
+  schema_version: 1
+  fixture_id: "G1"
+  public_title: "Terrace Sluice"
+  working_title: "Coin Garden"
+  origin: "original-simple-sdk"
+  license: "MIT-0"
+  third_party_assets: []
+  trademark_review_status: "renamed_pending_formal_registry_filing"
+  donor:
+    repository: "https://github.com/ormastes/simple"
+    commit: "6308d4dd1fce0e5eaeae3f575f70250297cb4635"
+    files |path, donor_path|
+      "src/game/terrace_sluice.spl", "src/app/game_suite/g1_coin_garden.spl"
+      "src/game/title_session.spl", "src/app/game_suite/title_session.spl"
+      "src/main.spl", "examples/11_advanced/game2d/coin_garden/src/main.spl"
+      "simple.toml", "examples/11_advanced/game2d/coin_garden/simple.toml"
+      "data/game.sdn", "examples/11_advanced/game2d/coin_garden/data/game_terrace.sdn"
+      "data/scenes/irrigation_terrace.sdn", "examples/11_advanced/game2d/coin_garden/data/irrigation_terrace.sdn"
+      "data/provenance.sdn", "examples/11_advanced/game2d/coin_garden/data/provenance.sdn"
+      "test/03_system/terrace_sluice_spec.spl", "test/03_system/app/game/feature/coin_garden_extended_spec.spl"
+      "test/03_system/title_session_spec.spl", "test/03_system/app/game/feature/title_session_spec.spl"

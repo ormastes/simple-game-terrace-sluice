@@ -1,0 +1,169 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# The pinned SDK. Change the three values together.
+env:
+  SDK_COMMIT: bd6a67da4d4bd18b6d0c2cd4c20c9b99dc56237b
+  COMPILER: 1.0.0-rc.87
+  COMPILER_SHA256: 081498a4f4fd6daa4c945f5c933a6969653ec55eb86abc00de298ba019cb14e9
+
+jobs:
+  build-and-test:
+    name: "Native: ${{ matrix.part }}"
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [game, specs, wrong-spec]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Checkout the SDK library (sparse)
+        uses: actions/checkout@v4
+        with:
+          repository: ormastes/simple
+          ref: ${{ env.SDK_COMMIT }}
+          path: _simple_sdk
+          fetch-depth: 1
+          sparse-checkout: |
+            src/lib
+          persist-credentials: false
+
+      - name: Check that both manifests agree
+        run: |
+          set -eu
+          grep -qx '    name: "simple-game-terrace-sluice"' package.sdn
+          grep -qx 'name = "simple-game-terrace-sluice"' simple.toml
+          grep -qx '    main: src/main.spl' package.sdn
+          grep -qx 'main = "src/main.spl"' simple.toml
+          if grep -rnE '^(export )?use ' src test | grep -vE ':(export )?use (std|game)\.'; then
+            echo "::error::an import is neither from std nor from this repository"; exit 1
+          fi
+
+      - name: Download and SHA-256 verify the released compiler
+        id: sdk
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          spk="simple-bootstrap-$COMPILER-linux-x86_64.spk"
+          cache="$RUNNER_TEMP/rc-cache"; sdk="$RUNNER_TEMP/simple-sdk"
+          mkdir -p "$cache" "$sdk"
+          gh release download "rc-$COMPILER" --repo ormastes/simple --dir "$cache" --pattern "$spk"
+          echo "$COMPILER_SHA256  $cache/$spk" | sha256sum -c -
+          tar -xzf "$cache/$spk" -C "$sdk" --strip-components=1
+          bin=$(find "$sdk" -maxdepth 3 -type f -name simple | head -n 1)
+          [ -n "$bin" ] && [ -x "$bin" ] || { echo "::error::no compiler in the package"; exit 1; }
+          "$bin" --version
+          echo "bin=$bin" >> "$GITHUB_OUTPUT"
+
+      # std.spec does not build natively, so scripts/native_specs.shs turns the
+      # specs into plain modules first.
+      - name: Build natively and run
+        env:
+          SIMPLE_BIN: ${{ steps.sdk.outputs.bin }}
+          BUILD_LIMIT: 5400
+          PART: ${{ matrix.part }}
+          # Fewer modules in memory at once.
+          SIMPLE_NATIVE_STAGED_CODEGEN_BATCH: 2
+        run: |
+          set -eu
+          export SIMPLE_HOME="$PWD/_simple_sdk"
+          export SIMPLE_LIB="$PWD/_simple_sdk/src"
+          export SIMPLE_BINARY="$SIMPLE_BIN"
+          trap 'rm -rf src/lib src/native_specs src/wrong_spec' EXIT
+          cp -RL "$PWD/_simple_sdk/src/lib" src/lib
+          # The released compiler needs more than 45 GB for one Vulkan shader table
+          # (ormastes/simple: p3_llvm_large_u8_array_literal_60gb_vm_2026_11_29).
+          # The games use Vulkan only when asked to, so this build leaves the
+          # tables empty; everything else is the pinned SDK.
+          sed -i -E '/^ *0x[0-9a-fA-F]+(, ?0x[0-9a-fA-F]+)*,? *$/d' src/lib/gc_async_mut/gpu/engine2d/backend_vulkan_*spirv*.spl
+          mkdir -p build/wrong
+          # The compiler gets its own memory limit: both earlier jobs lost their
+          # runner after about 80 minutes and left no log. Swap gives it more room.
+          sudo fallocate -l 40G /swap.build && sudo chmod 600 /swap.build
+          sudo mkswap -q /swap.build && sudo swapon /swap.build
+          free -m; df -h / | tail -n 1
+
+          # Prints a progress line every 5 minutes; the whole log is an artifact.
+          build() {
+            start=$(date +%s); rc=0; unit="build-$start"; cg="/sys/fs/cgroup/system.slice/$unit.scope"
+            (while sleep 60; do
+              t=$(($(date +%s) - start))
+              line="$t s, $(($(cat "$cg/memory.peak" || echo 0) / 1048576)) MiB peak, $(($(cat "$cg/memory.swap.current" || echo 0) / 1048576)) MiB swap: $(grep -aE '^\[(build|NATIVE)\]' "$2.log" | tail -n 1 | cut -c1-200)"
+              echo "$line" >> "$2.usage.log"
+              [ $((t / 60 % 5)) -ne 0 ] || echo "  $line"
+            done) 2>/dev/null &
+            beat=$!
+            sudo -E systemd-run --quiet --scope --unit="$unit" --uid="$(id -u)" --gid="$(id -g)" \
+              -p MemoryMax=13G -p MemorySwapMax=42G \
+              env "PATH=$PATH" "HOME=$HOME" timeout "$BUILD_LIMIT" \
+              "$SIMPLE_BIN" compile "$1" --format=native -o "$2" >"$2.log" 2>&1 || rc=$?
+            kill "$beat"
+            echo "$1: exit $rc after $(($(date +%s) - start)) s; $(tail -n 1 "$2.usage.log" 2>/dev/null)"
+            [ "$rc" -ne 0 ] || return 0
+            case "$rc" in
+              124) echo "::error::$1: the build timed out after $BUILD_LIMIT s" ;;
+              137) echo "::error::$1: the build was killed, most likely out of memory" ;;
+              *) echo "::error::$1 does not build" ;;
+            esac
+            grep -aE 'compile-error|rror:' "$2.log" | sort -u | tail -n 40
+            echo "--- last lines"; tail -n 10 "$2.log" | cut -c1-300
+            exit 1
+          }
+
+          if [ "$PART" = game ]; then
+            build src/main.spl build/terrace-sluice
+            SIMPLE_GAME_HEADLESS=1 SIMPLE_GAME_MAX_FRAMES=120 timeout 300 ./build/terrace-sluice > build/run.out || { cat build/run.out; exit 1; }
+            cat build/run.out
+            grep -qx 'title=coin_garden_terrace frames=120 finishes=0 restarts=0 quit=false' build/run.out
+          fi
+
+          if [ "$PART" = wrong-spec ]; then
+            # One wrong expectation in the playthrough must fail and name its line.
+            spec=test/03_system/terrace_sluice_spec.spl
+            sed 's/expect(run.finishes).to_equal(2)/expect(run.finishes).to_equal(3)/' "$spec" > build/wrong/terrace_sluice_spec.spl
+            if cmp -s "$spec" build/wrong/terrace_sluice_spec.spl; then echo "::error::no expectation was changed"; exit 1; fi
+            sh scripts/native_specs.shs wrong_spec build/wrong/terrace_sluice_spec.spl
+            build src/wrong_spec/main.spl build/wrong_spec
+            if timeout 900 ./build/wrong_spec > build/wrong.out; then echo "::error::a wrong expectation passed"; exit 1; fi
+            grep -E '^FAILED build/wrong/terrace_sluice_spec.spl:[0-9]+$' build/wrong.out || { cat build/wrong.out; exit 1; }
+            grep -E '^NATIVE SPECS: .* failed=1$' build/wrong.out || { cat build/wrong.out; exit 1; }
+          fi
+
+          if [ "$PART" = specs ]; then
+            sh scripts/native_specs.shs native_specs $(find test -name '*_spec.spl' | sort)
+            build src/native_specs/main.spl build/specs
+            # The exit code alone is not proof: the closing line must report every example.
+            timeout 900 ./build/specs > build/specs.out || { cat build/specs.out; echo "::error::the specs failed"; exit 1; }
+            cat build/specs.out
+            n=$(cat test/03_system/*_spec.spl | grep -c "^    it ")
+            grep -Ex "NATIVE SPECS: expected=$n examples=$n checks=[1-9][0-9]* failed=0" build/specs.out || {
+              echo "::error::the specs ended without their closing line"; exit 1; }
+          fi
+
+      - name: Keep the build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs-${{ matrix.part }}
+          path: build/*.log
+          if-no-files-found: ignore
+          retention-days: 7

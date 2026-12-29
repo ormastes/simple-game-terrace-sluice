@@ -1,0 +1,81 @@
+# The Terrace Sluice title session: how a run starts and ends, and the default entry.
+#
+# Without a frame limit the title needs a window and lasts until the window is
+# closed or the player quits. A frame limit and SIMPLE_GAME_HEADLESS end it
+# earlier. A scripted window stands in for the OS window: no case opens a real one.
+
+use std.spec.{describe, it, expect}
+use std.io_runtime.{env_get, env_set}
+use std.nogc_sync_mut.ui.gui_renderer.{GuiWindowEvent, GUI_EVT_CLOSE, GUI_EVT_KEYBOARD}
+use std.nogc_async_mut.game2d.host.live_window_host.{GameScriptedWindow, GameWindowStep}
+use game.terrace_sluice.{run_terrace_sluice}
+use game.title_session.{TitleInput, TitleRun}
+
+val TICK_US: i64 = 16667
+val VK_ESCAPE: i64 = 27
+val VK_SPACE: i64 = 32
+val VK_DOWN: i64 = 40
+
+fn _play(input: TitleInput) -> Result<TitleRun, text>:
+    run_terrace_sluice("data/game.sdn", input)
+
+fn _event(kind: i64, keycode: i64, pressed: bool) -> GuiWindowEvent:
+    GuiWindowEvent(native_id: 0, kind: kind, scancode: 0, keycode: keycode, btn: 0, pressed: pressed, x: 0.0, y: 0.0)
+
+# Each key goes down in one frame and up in the next.
+fn _typed(keys: [i64]) -> GameScriptedWindow:
+    var steps: [GameWindowStep] = []
+    for key in keys:
+        steps.push(GameWindowStep.with_events(TICK_US, [_event(GUI_EVT_KEYBOARD, key, true)]))
+        steps.push(GameWindowStep.with_events(TICK_US, [_event(GUI_EVT_KEYBOARD, key, false)]))
+    # Frames after the last key; a run that did not quit loses its window here.
+    steps.push(GameWindowStep.idle(TICK_US))
+    steps.push(GameWindowStep.idle(TICK_US))
+    GameScriptedWindow.of(steps)
+
+fn _closing_after(frames: i64) -> GameScriptedWindow:
+    var steps: [GameWindowStep] = []
+    var i: i64 = 1
+    while i < frames:
+        steps.push(GameWindowStep.idle(TICK_US))
+        i = i + 1
+    steps.push(GameWindowStep.with_events(TICK_US, [_event(GUI_EVT_CLOSE, 0, false)]))
+    GameScriptedWindow.of(steps)
+
+fn _player_frames(headless: text, max_frames: text) -> i64:
+    val old_headless = env_get("SIMPLE_GAME_HEADLESS")
+    val old_max = env_get("SIMPLE_GAME_MAX_FRAMES")
+    env_set("SIMPLE_GAME_HEADLESS", headless)
+    env_set("SIMPLE_GAME_MAX_FRAMES", max_frames)
+    val run = _play(TitleInput.Player)
+    env_set("SIMPLE_GAME_HEADLESS", old_headless)
+    env_set("SIMPLE_GAME_MAX_FRAMES", old_max)
+    run.unwrap().frames
+
+describe "Terrace Sluice session":
+    it "lasts until the window is closed":
+        val run = _play(TitleInput.Window(_closing_after(6))).unwrap()
+        expect(run.frames).to_equal(6)
+        expect(run.quit).to_equal(false)
+
+    it "ends when the player quits through the menus with the keyboard":
+        # Pause, down to "back", library, down to "quit".
+        val keys = [
+            VK_ESCAPE, VK_DOWN, VK_DOWN, VK_DOWN, VK_SPACE,
+            VK_DOWN, VK_DOWN, VK_SPACE
+        ]
+        val run = _play(TitleInput.Window(_typed(keys)))
+        expect(run.unwrap().quit).to_equal(true)
+
+    it "is an error when the window cannot open or disappears":
+        val refused = _play(TitleInput.Window(GameScriptedWindow.refused()))
+        expect(refused.unwrap_err()).to_contain("GAME-WINDOW-001")
+        val lost = _play(TitleInput.Window(GameScriptedWindow.of([GameWindowStep.idle(TICK_US)])))
+        expect(lost.unwrap_err()).to_contain("GAME-WINDOW-002")
+
+    it "plays one frame headless, or the given number":
+        expect(_player_frames("1", "")).to_equal(1)
+        expect(_player_frames("1", "4")).to_equal(4)
+
+    it "ends at once for an empty list of frames":
+        expect(_play(TitleInput.Frames([])).unwrap().frames).to_equal(0)

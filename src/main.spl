@@ -1,0 +1,12 @@
+# G1 entry: starts the title controller with the player's input.
+use game.terrace_sluice.{run_terrace_sluice}
+use game.title_session.{TitleInput}
+
+fn main() -> i64:
+    match run_terrace_sluice("data/game.sdn", TitleInput.Player):
+        case Ok(run):
+            print run.summary()
+            return 0
+        case Err(err):
+            print "{err}"
+            return 1
