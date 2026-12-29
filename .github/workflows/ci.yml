@@ -84,16 +84,34 @@ jobs:
           trap 'rm -rf src/lib src/native_specs src/wrong_spec' EXIT
           cp -RL "$PWD/_simple_sdk/src/lib" src/lib
           mkdir -p build/wrong
+          # The compiler gets its own memory limit: both earlier jobs lost their
+          # runner after about 80 minutes and left no log. Swap gives it more room.
+          sudo fallocate -l 12G /swap.build && sudo chmod 600 /swap.build
+          sudo mkswap -q /swap.build && sudo swapon /swap.build
+          free -m; df -h / | tail -n 1
+
           # Prints a progress line every 5 minutes; the whole log is an artifact.
           build() {
-            start=$(date +%s); rc=0
-            (while sleep 300; do echo "  $(($(date +%s) - start)) s: $(grep -aE '^\[(build|NATIVE)\]' "$2.log" | tail -n 1 | cut -c1-200)"; done) &
+            start=$(date +%s); rc=0; unit="build-$start"; cg="/sys/fs/cgroup/system.slice/$unit.scope"
+            (while sleep 60; do
+              t=$(($(date +%s) - start))
+              line="$t s, $(($(cat "$cg/memory.peak" || echo 0) / 1048576)) MiB peak, $(($(cat "$cg/memory.swap.current" || echo 0) / 1048576)) MiB swap: $(grep -aE '^\[(build|NATIVE)\]' "$2.log" | tail -n 1 | cut -c1-200)"
+              echo "$line" >> "$2.usage.log"
+              [ $((t / 60 % 5)) -ne 0 ] || echo "  $line"
+            done) 2>/dev/null &
             beat=$!
-            timeout "$BUILD_LIMIT" "$SIMPLE_BIN" compile "$1" --format=native -o "$2" >"$2.log" 2>&1 || rc=$?
+            sudo -E systemd-run --quiet --scope --unit="$unit" --uid="$(id -u)" --gid="$(id -g)" \
+              -p MemoryMax=13G -p MemorySwapMax=14G \
+              env "PATH=$PATH" "HOME=$HOME" timeout "$BUILD_LIMIT" \
+              "$SIMPLE_BIN" compile "$1" --format=native -o "$2" >"$2.log" 2>&1 || rc=$?
             kill "$beat"
-            echo "$1: exit $rc after $(($(date +%s) - start)) s"
+            echo "$1: exit $rc after $(($(date +%s) - start)) s; $(tail -n 1 "$2.usage.log" 2>/dev/null)"
             [ "$rc" -ne 0 ] || return 0
-            if [ "$rc" -eq 124 ]; then echo "::error::$1: the build timed out after $BUILD_LIMIT s"; else echo "::error::$1 does not build"; fi
+            case "$rc" in
+              124) echo "::error::$1: the build timed out after $BUILD_LIMIT s" ;;
+              137) echo "::error::$1: the build was killed, most likely out of memory" ;;
+              *) echo "::error::$1 does not build" ;;
+            esac
             grep -aE 'compile-error|rror:' "$2.log" | sort -u | tail -n 40
             echo "--- last lines"; tail -n 10 "$2.log" | cut -c1-300
             exit 1
