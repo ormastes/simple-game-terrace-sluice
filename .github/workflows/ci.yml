@@ -81,7 +81,7 @@ jobs:
           SIMPLE_BIN: ${{ steps.sdk.outputs.bin }}
           BUILD_LIMIT: 10800
           PART: ${{ matrix.part }}
-          # Fewer modules in memory at once; the Vulkan tables are the peak.
+          # Fewer modules in memory at once.
           SIMPLE_NATIVE_STAGED_CODEGEN_BATCH: 2
         run: |
           set -eu
@@ -90,6 +90,11 @@ jobs:
           export SIMPLE_BINARY="$SIMPLE_BIN"
           trap 'rm -rf src/lib src/native_specs src/wrong_spec' EXIT
           cp -RL "$PWD/_simple_sdk/src/lib" src/lib
+          # The released compiler needs more than 45 GB for one Vulkan shader table
+          # (ormastes/simple: p3_llvm_large_u8_array_literal_60gb_vm_2026_11_29).
+          # The games use Vulkan only when asked to, so this build leaves the
+          # tables empty; everything else is the pinned SDK.
+          sed -i -E '/^ *0x[0-9a-fA-F]+(, ?0x[0-9a-fA-F]+)*,? *$/d' src/lib/gc_async_mut/gpu/engine2d/backend_vulkan_*spirv*.spl
           mkdir -p build/wrong
           # The compiler gets its own memory limit: both earlier jobs lost their
           # runner after about 80 minutes and left no log. Swap gives it more room.
