@@ -12,14 +12,14 @@ played it in a real window yet.
 - Late and early jumps are accepted for a few ticks; an assist preset widens that.
 - Pause, results, restart and quit.
 
-All of this is tested with scripted controller frames through the function that
+All of this is tested in the interpreter with scripted controller frames through the function that
 `src/main.spl` calls: start, finish, restart, finish again, quit.
 
 ## Run
 
 You need the Simple compiler and the SDK library (`src/lib` of
-[ormastes/simple](https://github.com/ormastes/simple)). The tested pair is pinned
-at the top of `.github/workflows/ci.yml`. No other part of that repository is used.
+[ormastes/simple](https://github.com/ormastes/simple)). CI pins the pair it
+uses at the top of `.github/workflows/ci.yml`. No other part of that repository is used.
 
 ```sh
 ln -s /path/to/simple/src/lib src/lib     # on Windows: a directory junction
@@ -48,6 +48,10 @@ The released compiler has no `test` command, and the spec library does not
 build natively. CI therefore turns the specs into plain modules with
 `scripts/native_specs.shs` and runs them as native code. It also checks that one
 wrong expectation fails.
+
+The specs pass in the interpreter on Windows. **No native build has passed yet.**
+The first native run is the first CI run. A native build with the development
+compiler on Windows stops at an error inside the SDK library.
 
 ## Limits
 
